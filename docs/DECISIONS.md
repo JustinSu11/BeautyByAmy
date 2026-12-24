@@ -9,7 +9,7 @@ trade-offs. Add an entry to Decision History and update Current Design if the sn
 
 ---
 
-## Current Design (as of 2026-05-16)
+## Current Design (as of 2026-05-19)
 
 ### Project Structure
 Single Next.js application at the repo root. No monorepo, no separate backend, no mobile app.
@@ -74,6 +74,7 @@ Password-protected at `/admin` via Google OAuth (NextAuth v5). Amy can:
 | `gallery_images` | Cloudinary image metadata for the public photo gallery |
 | `site_images` | Cloudinary image metadata for site-wide images (hero, meet-amy, etc.) |
 | `announcements` | Sitewide banner messages (active/inactive) |
+| `service_overrides` | Per-service category/sort overrides set via admin; only stores exceptions — all other services fall through to `inferPublicCategory()` |
 
 ### Image Storage (Cloudinary)
 Gallery images and site images are stored in Cloudinary. The DB holds metadata (public ID,
@@ -97,6 +98,61 @@ A2P 10DLC registration is required for production SMS delivery.
 ---
 
 ## Decision History
+
+### 2026-05-19 — Business contact constants extracted to `src/lib/config.ts`
+
+**What:** Created `src/lib/config.ts` as a single source of truth for business contact details:
+`BUSINESS_NAME`, `BUSINESS_ADDRESS`, `BUSINESS_EMAIL`, `BUSINESS_PHONE`. The site footer and
+`email.ts` both import from this file.
+
+**Why:** The phone number appeared hardcoded in the footer and was missing from emails entirely.
+With multiple files needing the same values, a central constants file is the canonical fix —
+one change propagates everywhere automatically. Discovered when adding the phone number to
+booking confirmation emails.
+
+---
+
+### 2026-05-19 — Square `SearchAvailability` replaces simulated calendar data
+
+**What:** The booking calendar and time-slot grid now call real Square API endpoints instead
+of generating fake availability data. Two new API routes were added:
+- `GET /api/booking/availability` — returns available day numbers for a month
+- `GET /api/booking/slots` — returns `{ time, startAt }` slot objects for a specific day
+
+`src/lib/square.ts` gained two new exported functions: `fetchAvailableDaysInMonth()` and
+`fetchAvailableSlotsForDay()`. Both use Square's `SearchAvailability` API with
+`segmentFilters.teamMemberIdFilter.any`.
+
+`src/lib/booking-context.tsx` now stores `selectedSlotStartAt` — Square's original UTC ISO
+string for the chosen slot. This is submitted directly to the Bookings API on confirm, avoiding
+the browser-timezone bug where `new Date(year, month, day, h, m).toISOString()` would produce
+a wrong UTC time for users outside Central time.
+
+**Timezone strategy:** All month/day range boundaries use `Date.UTC()` (server-timezone-safe).
+Slot-to-business-day conversion uses `Intl.DateTimeFormat` with `timeZone: 'America/Chicago'`.
+
+---
+
+### 2026-05-19 — Service category routing: `correction` moved to Beauty Bar, `touch.?up` added to Signature
+
+**What:** In both `inferMetadata()` and `inferPublicCategory()` in `src/lib/services-data.ts`:
+- `correction` moved from the signature regex to the beauty-bar regex
+- `touch.?up` added to the signature regex
+
+`inferGroupLabel` Signature Touchups group updated from `correction` to `touch.?up`.
+
+The services page (`src/app/services/page.tsx`) gained a `VALID_CATEGORIES` guard: override rows
+with stale category strings (e.g., `'brows'`, `'pmu'`, `'addons'`) are filtered out before
+building the override map, so the `??` fallback to `inferPublicCategory()` fires correctly.
+
+A migration script (`scripts/migrate-service-categories.ts`) and debug utility
+(`scripts/debug-categories.ts`) were added for one-time cleanup and ongoing diagnostics.
+
+**Why:** "Additional Correction/Touch Up" is an add-on beauty-bar service, not a PMU procedure.
+The VALID_CATEGORIES guard fixed a silent failure: a stale string in the DB override map caused
+`??` to never fire, dropping affected services from all category sections on the public page.
+
+---
 
 ### 2026-05-17 — Before/after carousel on gallery cards
 

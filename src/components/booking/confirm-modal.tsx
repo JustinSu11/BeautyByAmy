@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useBooking } from '@/lib/booking-context'
 import { cn } from '@/lib/utils'
 import { X, CreditCard, Shield } from 'lucide-react'
+import { DEPOSIT_AMOUNT_DOLLARS } from '@/lib/config'
 
 declare global {
   interface Window {
@@ -27,6 +28,7 @@ interface ConfirmModalProps {
 
 export function ConfirmModal({ isOpen, onClose, onSuccess }: ConfirmModalProps) {
   const { customerInfo, selectedService, selectedDate, selectedTime, selectedSlotStartAt } = useBooking()
+  const requiresDeposit = selectedService?.requiresDeposit ?? false
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const cardRef = useRef<{ tokenize: () => Promise<{ status: 'OK' | 'Cancel' | 'Error' | 'Unknown'; token?: string; errors?: { message: string }[] }>; destroy: () => Promise<void> } | null>(null)
@@ -173,9 +175,17 @@ export function ConfirmModal({ isOpen, onClose, onSuccess }: ConfirmModalProps) 
 
         <div className="mb-5">
           <h2 className="font-serif text-xl text-charcoal">Secure Your Booking</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            A card is required to hold your appointment. You won&apos;t be charged today.
-          </p>
+          {requiresDeposit ? (
+            <p className="mt-1 text-sm text-muted-foreground">
+              A{' '}
+              <span className="font-medium text-foreground">${DEPOSIT_AMOUNT_DOLLARS} deposit</span>
+              {' '}is required today to hold your appointment. The remaining balance is due at your visit.
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">
+              A card is required to hold your appointment. You won&apos;t be charged today.
+            </p>
+          )}
         </div>
 
         <div id="square-card-container" className="min-h-[100px]" />
@@ -189,12 +199,14 @@ export function ConfirmModal({ isOpen, onClose, onSuccess }: ConfirmModalProps) 
           className="mt-5 flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-gold px-6 py-3.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-gold-dark disabled:cursor-not-allowed disabled:opacity-50"
         >
           <CreditCard className="h-4 w-4" />
-          {loading ? 'Confirming…' : 'Confirm Booking'}
+          {loading ? 'Confirming…' : requiresDeposit ? `Pay $${DEPOSIT_AMOUNT_DOLLARS} Deposit & Book` : 'Confirm Booking'}
         </button>
 
         <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
           <Shield className="h-3.5 w-3.5" />
-          Card secured by Square. Only charged for no-shows or late cancellations.
+          {requiresDeposit
+            ? 'Deposit is non-refundable for cancellations within 48 hours.'
+            : 'Card secured by Square. Only charged for no-shows or late cancellations.'}
         </p>
       </div>
     </div>

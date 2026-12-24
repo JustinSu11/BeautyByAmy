@@ -139,6 +139,18 @@ src/app/
     │   └── [...nextauth]/
     │       └── route.ts      NextAuth catch-all route — handles OAuth callbacks
     │
+    ├── booking/
+    │   ├── availability/
+    │   │   └── route.ts      GET — returns `{ availableDays: number[] }` for a given month.
+    │   │                     Params: `serviceVariationId`, `year`, `month` (0-indexed).
+    │   │                     Calls Square SearchAvailability; used by the booking calendar
+    │   │                     to disable days with no open slots.
+    │   └── slots/
+    │       └── route.ts      GET — returns `{ slots: SquareTimeSlot[] }` for a given day.
+    │                         Params: `serviceVariationId`, `year`, `month`, `day`.
+    │                         Each slot: `{ time: string (HH:MM), startAt: string (UTC ISO) }`.
+    │                         Used by the time-slot grid component.
+    │
     ├── bookings/
     │   └── route.ts          POST — creates Square customer, saves card on file, creates Square
     │                         appointment, inserts booking + waiver token to DB, sends waiver
@@ -256,7 +268,12 @@ src/lib/
 │                       strategy. Exports `auth()` used by middleware and API routes.
 │
 ├── booking-context.tsx React Context + Provider for the multi-step booking flow. Holds
-│                       selected service, date, customer info state across steps. Client-only.
+│                       selected service, date, time, `selectedSlotStartAt` (Square's original
+│                       UTC ISO timestamp for the chosen slot — used to submit the exact time
+│                       to the Bookings API without browser-timezone drift), and customer info
+│                       state across steps. Client-only.
+│                       Key exports: `selectService` (clears date+time+slot on change),
+│                       `setSelectedDate` (clears time+slot on change), `selectTimeSlot`.
 │
 ├── cloudinary.ts       Cloudinary SDK wrapper. Primary exports:
 │                       - `uploadImage(buffer, folder)` — uploads a Buffer, returns
@@ -269,8 +286,10 @@ src/lib/
 │                       which queries the `site_images` DB table and falls back to static files
 │                       in `public/images/` for any slot not yet overridden by Amy.
 │
-├── config.ts           Zod schema for the booking checkout payload (`CheckoutSchema`).
-│                       Shared validation used by both client-side forms and the API route.
+├── config.ts           Business contact constants shared across the app.
+│                       Exports `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `BUSINESS_EMAIL`,
+│                       `BUSINESS_PHONE`. Used by site-footer.tsx and email.ts so the
+│                       phone/email/address live in one place and never drift.
 │
 ├── email.ts            Resend email client. Exports `sendWaiverEmail()` which attaches the
 │                       appropriate waiver PDF (lash / pmu / reconsent) and sends a branded
@@ -279,11 +298,19 @@ src/lib/
 ├── logger.ts           Thin logging wrapper (console-based). Provides structured log output
 │                       with context objects for server-side errors.
 │
-├── services-data.ts    Canonical service catalog. Exports `services[]` (all 31 services with
-│                       name, price, duration, category, requiresWaiver, waiverValidityDays)
-│                       and helpers `getServicesByCategory()`, `getServiceById()`.
-│                       This is the source of truth for service metadata — Square catalog IDs
-│                       are mapped here rather than queried at runtime.
+├── services-data.ts    Service metadata helpers and inference logic. Key exports:
+│                       - `inferMetadata(name)` — infers category, requiresWaiver, requiresDeposit,
+│                         waiverValidityDays from a Square service name (used at booking time)
+│                       - `inferPublicCategory(name)` — maps a name to one of the three public
+│                         menu categories: 'lashes' | 'signature' | 'beauty-bar'
+│                       - `inferGroupLabel(name, category)` — returns the sub-group label shown
+│                         within a category section (e.g. 'Classic', 'Volume', 'Hybrid', 'Waxing')
+│                       - `formatDurationLong(minutes)` — "2 hrs 30 mins"
+│                       - `formatPriceDisplay(price)` — "$185" or "Price varies"
+│                       - `getServicesByCategory(services, category)` — filter helper
+│                       Categories: beauty-bar checked first (wax/tint/threading/henna/
+│                       consultation/patch test/correction), then signature (PMU, lamination,
+│                       touch-ups), then lashes as default.
 │
 ├── slots.ts            Time slot generation logic. Given Square availability data, produces
 │                       a list of bookable slots for a given date filtered by business hours
@@ -299,6 +326,14 @@ src/lib/
 │                       - `saveCardOnFile()` — tokenize and store card to Square customer
 │                       - `createSquareAppointment()` — create booking on Amy's calendar
 │                       - `appendCustomerNote()` — append text note to Square customer profile
+│                       - `fetchAvailableDaysInMonth(serviceVariationId, year, month)` — calls
+│                         Square SearchAvailability for the full month and returns an array of
+│                         day numbers that have at least one open slot (business timezone-aware)
+│                       - `fetchAvailableSlotsForDay(serviceVariationId, year, month, day)` —
+│                         returns `SquareTimeSlot[]` for a specific day; each slot has `time`
+│                         (HH:MM in business TZ) and `startAt` (Square's original UTC ISO string)
+│                       Business timezone: America/Chicago (Mobile, AL = Central). All date
+│                       boundary math uses `Date.UTC()` to avoid server-timezone ambiguity.
 │
 ├── utils.ts            General utility functions (cn() class merging helper from shadcn/ui).
 │
@@ -337,6 +372,10 @@ src/db/
                                       no DB row.
                   - `announcements`  — sitewide banner messages; `scheduled_for` (nullable
                                       timestamp) defers activation until a future date/time
+                  - `service_overrides` — stores per-service category overrides set via the
+                                      admin panel. Only the override is stored; services not
+                                      in this table fall through to `inferPublicCategory()`.
+                                      Also stores `sort_order` for manual display ordering.
 ```
 
 ---
@@ -437,12 +476,23 @@ scripts/
 ├── seed-site-images.ts       Uploads the 5 static site images (hero, meet-amy, service cards)
 │                             to Cloudinary and upserts the `site_images` table. Run once to
 │                             populate the site-images CMS with the default images.
-└── cleanup-gallery-slots.ts  One-time migration: deletes any legacy `gallery-*` rows from the
-                              `site_images` table (those slots no longer exist after the
-                              gallery/site-images separation).
+├── cleanup-gallery-slots.ts  One-time migration: deletes any legacy `gallery-*` rows from the
+│                             `site_images` table (those slots no longer exist after the
+│                             gallery/site-images separation).
+├── migrate-service-categories.ts  One-time migration: remaps stale `service_overrides` category
+│                             values from old names ('brows' → 'signature', 'pmu' → 'signature',
+│                             'addons' deleted) to the current 3-category system. Safe to re-run
+│                             (idempotent). Usage: `npx tsx --env-file=.env scripts/migrate-service-categories.ts`
+├── debug-categories.ts       Debug utility: prints a table showing how every Square service is
+│                             being categorized — DB override value, inferred value, final result,
+│                             and flags stale overrides. Usage: `npx tsx --env-file=.env scripts/debug-categories.ts`
+└── generate-transfer-doc.mjs Generates `BeautyByAmy-Transfer-Checklist.docx` — a formatted Word
+                              document describing every account Amy needs to take ownership of.
+                              One-time use; output committed separately and emailed to Amy.
+                              Usage: `node scripts/generate-transfer-doc.mjs`
 ```
 
-All scripts use `npx tsx --env-file=.env scripts/<name>.ts`.
+All `.ts` scripts use `npx tsx --env-file=.env scripts/<name>.ts`.
 
 There is also `seed-waiver-test.mjs` at the **repo root** (not inside `scripts/`) — a
 development-only script that creates a fake customer + booking + waiver token for testing the

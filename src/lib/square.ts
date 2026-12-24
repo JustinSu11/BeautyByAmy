@@ -133,6 +133,30 @@ export async function saveCardOnFile(
 }
 
 /**
+ * Charge a deposit to a saved card on file.
+ * Call this after saveCardOnFile() — `cardId` is the ID returned by that function.
+ * Returns the Square payment ID for logging.
+ */
+export async function chargeDeposit(
+  cardId: string,
+  squareCustomerId: string,
+  amountCents: number,
+  note: string,
+): Promise<string> {
+  const result = await getClient().payments.create({
+    idempotencyKey: crypto.randomUUID(),
+    sourceId: cardId,
+    amountMoney: { amount: BigInt(amountCents), currency: 'USD' },
+    customerId: squareCustomerId,
+    locationId: process.env.SQUARE_LOCATION_ID!,
+    note,
+  })
+  const paymentId = result.payment?.id
+  if (!paymentId) throw new Error('Square deposit charge returned no payment ID')
+  return paymentId
+}
+
+/**
  * Create an appointment in Square Appointments.
  * serviceVariationId and teamMemberId come from Amy's Square Appointments catalog.
  */

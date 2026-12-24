@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/db'
 import { bookings, customers, waivers, waiverTokens } from '@/db/schema'
 import { CURRENT_WAIVER_VERSION } from '@/lib/waiver-config'
-import { upsertSquareCustomer, saveCardOnFile, createSquareAppointment, getPrimaryTeamMemberId } from '@/lib/square'
+import { upsertSquareCustomer, saveCardOnFile, chargeDeposit, createSquareAppointment, getPrimaryTeamMemberId } from '@/lib/square'
 import { sendWaiverEmail } from '@/lib/email'
 import { inferMetadata } from '@/lib/services-data'
+import { DEPOSIT_AMOUNT_CENTS } from '@/lib/config'
 import { eq, and, gt } from 'drizzle-orm'
 import { z } from 'zod'
 
@@ -75,14 +76,39 @@ export async function POST(req: NextRequest) {
   }
 
   // Save card on file to Square — Amy can charge this for no-shows
+  let cardId: string
   try {
-    await saveCardOnFile(squareCustomerId, sourceId)
+    cardId = await saveCardOnFile(squareCustomerId, sourceId)
   } catch (err) {
     console.error('[bookings] saveCardOnFile failed', { squareCustomerId, err })
     return NextResponse.json(
       { error: 'Unable to save your card. Please check your card details and try again.' },
       { status: 402 }
     )
+  }
+
+  // Charge deposit now if this service requires one.
+  // Deposit is charged before the appointment is created so we never have an
+  // undeposited booking confirmed on Amy's calendar.
+  if (serviceMeta.requiresDeposit) {
+    try {
+      const appointmentDate = new Date(startsAt).toLocaleDateString('en-US', {
+        month: 'long', day: 'numeric', year: 'numeric',
+      })
+      const depositPaymentId = await chargeDeposit(
+        cardId,
+        squareCustomerId,
+        DEPOSIT_AMOUNT_CENTS,
+        `$100 deposit — ${serviceName} on ${appointmentDate}`,
+      )
+      console.info('[bookings] Deposit charged', { squareCustomerId, depositPaymentId })
+    } catch (err) {
+      console.error('[bookings] Deposit charge failed', { squareCustomerId, err })
+      return NextResponse.json(
+        { error: 'Unable to process the deposit. Please check your card details and try again.' },
+        { status: 402 }
+      )
+    }
   }
 
   // Create appointment in Square (shows on Amy's calendar)

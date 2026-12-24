@@ -51,8 +51,11 @@ export function inferMetadata(
   const requiresWaiver = isLashSet || isPMUProcedure
   const waiverValidityDays = isPMUProcedure ? 730 : isLashSet ? 365 : undefined
 
+  // Lash sets (Classic/Hybrid/Volume Set) and all PMU procedures except touch-ups require a deposit.
+  // Touch-ups are excluded: lower-investment follow-on appointments don't need a commitment hold.
+  const isTouchUp = /touch.?up/.test(n)
   const isFullSet = /\bset\b|microblad|microshad|ombr[eé]|lip blush|cover.up/.test(n)
-  const requiresDeposit = (isSignature && isPMUProcedure) || isFullSet
+  const requiresDeposit = (isSignature && isPMUProcedure && !isTouchUp) || isFullSet
 
   return { category, requiresWaiver, requiresDeposit, waiverValidityDays }
 }
